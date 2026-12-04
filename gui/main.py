@@ -239,6 +239,34 @@ def construir_aprobadas():
     return bytes(1 if m[0] in aprobadas else 0 for m in materias)
 
 
+def avisar_historial_incoherente():
+    """Avisa si hay materias aprobadas sin su prerrequisito aprobado."""
+    incoherencias = []
+
+    for materia in materias:
+        if materia[0] not in materias_aprobadas:
+            continue
+
+        for indice in materia[4]:
+            if (0 <= indice < len(materias)
+                    and materias[indice][0] not in materias_aprobadas):
+                incoherencias.append(
+                    f"{materia[0]} (falta: {materias[indice][0]})"
+                )
+
+    if incoherencias:
+        detalle = "\n".join(incoherencias[:8])
+
+        if len(incoherencias) > 8:
+            detalle += f"\n... y {len(incoherencias) - 8} mas"
+
+        messagebox.showwarning(
+            "Historial incoherente",
+            "Hay materias marcadas como aprobadas sin haber "
+            "marcado su prerrequisito:\n\n" + detalle
+        )
+
+
 def creditos_por_semestre(asignacion):
     """Suma los creditos de cada semestre de un plan (0 = aprobada)."""
     totales = {}
@@ -1073,31 +1101,7 @@ def mostrar_elegibles():
 
         # Avisamos si hay materias aprobadas sin su prerrequisito.
         if avisar:
-            incoherencias = []
-
-            for materia in materias:
-                if materia[0] not in materias_aprobadas:
-                    continue
-
-                for indice in materia[4]:
-                    if (0 <= indice < len(materias)
-                            and materias[indice][0]
-                            not in materias_aprobadas):
-                        incoherencias.append(
-                            f"{materia[0]} (falta: {materias[indice][0]})"
-                        )
-
-            if incoherencias:
-                detalle = "\n".join(incoherencias[:8])
-
-                if len(incoherencias) > 8:
-                    detalle += f"\n... y {len(incoherencias) - 8} mas"
-
-                messagebox.showwarning(
-                    "Historial incoherente",
-                    "Hay materias marcadas como aprobadas sin haber "
-                    "marcado su prerrequisito:\n\n" + detalle
-                )
+            avisar_historial_incoherente()
 
         # El programa en C calcula cuáles materias se pueden cursar.
         indices_elegibles = set(elegibles_c())
@@ -1371,66 +1375,308 @@ def mostrar_carga():
 
 # PLANEACION SEMESTRAL
 
-def mostrar_planeacion():
-    limpiar_contenido()
-
-    crear_titulo(
-        "Planeacion semestral",
-        "Plan sugerido de materias por periodo."
-    )
-
-    # El plan lo calcula el programa en C (quicksort + restricciones).
-    semestres, asignacion = plan_sugerido_c(
-        MAX_CREDITOS_SEMESTRE,
-        MAX_DIFICULTAD_SEMESTRE
-    )
-
-    if semestres < 0:
-        messagebox.showerror(
-            "Error",
-            "No se pudo calcular el plan. Revisa que las materias se "
-            "hayan cargado y que la malla no tenga ciclos."
-        )
-        return
-
+def filas_plan(asignacion, semestres):
+    """Filas de la tabla de planeacion, semestre por semestre."""
     filas = []
-
     for periodo in range(1, semestres + 1):
+        total = 0
         for indice, materia in enumerate(materias):
             if asignacion[indice] != periodo:
                 continue
 
             original = f"Semestre {materia[2]}"
-
             if materia[2] != periodo:
                 original += " (movida)"
 
+            total += materia[1]
             filas.append((
                 f"Semestre {periodo}",
                 materia[0],
                 materia[1],
+                materia[3],
                 original
             ))
+        filas.append(("", f"Total del semestre {periodo}", total, "", ""))
+    return filas
 
-    crear_tabla(
-        ("Periodo", "Materia", "Creditos", "Plan original"),
-        filas
+
+def elegir_plan_optimo(candidatos):
+    """El plan con menos semestres; si empatan, el de menor carga maxima.
+    Cada candidato es (nombre, semestres, asignacion, nota)."""
+    def clave(candidato):
+        carga = max(
+            creditos_por_semestre(candidato[2]).values(), default=0
+        )
+        return (candidato[1], carga)
+    return min(candidatos, key=clave)
+
+
+def mostrar_planeacion():
+    limpiar_contenido()
+
+    crear_titulo(
+        "Planeacion semestral",
+        "Plan de estudio optimo a partir de tus materias aprobadas: el "
+        "menor numero de semestres para terminar las pendientes."
     )
 
+    if not hay_biblioteca():
+        messagebox.showerror(
+            "Sin datos",
+            "No se cargaron las materias desde el programa en C."
+        )
+        return
+
+    # ---------------------------------------------------------
+    # MATERIAS APROBADAS (mismo historial que "Materias elegibles")
+    # ---------------------------------------------------------
+
+    panel = tk.Frame(contenido, bg=BLANCO)
+    panel.pack(fill="x", padx=30, pady=(0, 10))
+
     tk.Label(
+        panel,
+        text="Materias aprobadas:",
+        font=("Segoe UI", 12, "bold"),
+        bg=BLANCO,
+        fg=TEXTO
+    ).pack(anchor="w", padx=15, pady=(12, 5))
+
+    area_lista = crear_contenedor_desplazable(panel, altura=140)
+
+    selecciones = {}
+    for nombre, creditos_materia, semestre, _, _ in materias:
+        variable = tk.BooleanVar(value=nombre in materias_aprobadas)
+        selecciones[nombre] = variable
+        tk.Checkbutton(
+            area_lista,
+            text=(
+                f"{nombre} (semestre {semestre}, "
+                f"{creditos_materia} creditos)"
+            ),
+            variable=variable,
+            bg=BLANCO,
+            fg=TEXTO,
+            activebackground=BLANCO,
+            selectcolor=BLANCO,
+            anchor="w",
+            font=("Segoe UI", 10)
+        ).pack(fill="x", padx=15, pady=2)
+
+    controles = tk.Frame(panel, bg=BLANCO)
+    controles.pack(fill="x", padx=15, pady=(5, 12))
+
+    tk.Label(
+        controles,
+        text="Limite de creditos por semestre:",
+        bg=BLANCO,
+        fg=TEXTO
+    ).pack(side="left")
+
+    caja_creditos = tk.Spinbox(controles, from_=1, to=60, width=6)
+    caja_creditos.delete(0, "end")
+    caja_creditos.insert(0, str(MAX_CREDITOS_SEMESTRE))
+    caja_creditos.pack(side="left", padx=10)
+
+    boton = tk.Button(
+        controles,
+        text="Calcular plan",
+        bg=AZUL,
+        fg=BLANCO,
+        relief="flat",
+        cursor="hand2",
+        font=("Segoe UI", 10),
+        padx=12,
+        pady=7
+    )
+    boton.pack(side="left", padx=10)
+
+    def limpiar_historial():
+        for variable in selecciones.values():
+            variable.set(False)
+
+    tk.Button(
+        controles,
+        text="Desmarcar todas",
+        command=limpiar_historial,
+        relief="flat",
+        cursor="hand2",
+        font=("Segoe UI", 10),
+        padx=12,
+        pady=7
+    ).pack(side="left", padx=5)
+
+    # ---------------------------------------------------------
+    # RESULTADO
+    # ---------------------------------------------------------
+
+    resumen = tk.Label(
         contenido,
-        text=(
-            "Plan calculado con quicksort y las restricciones de "
-            f"prerrequisitos (maximo {MAX_CREDITOS_SEMESTRE} creditos y "
-            f"dificultad {MAX_DIFICULTAD_SEMESTRE} por semestre). "
-            "Las materias movidas cambiaron de semestre respecto al plan "
-            "original."
-        ),
+        text="",
+        bg=FONDO,
+        fg=TEXTO,
+        font=("Segoe UI", 11, "bold"),
+        justify="left",
+        wraplength=750
+    )
+    resumen.pack(anchor="w", padx=30, pady=(0, 5))
+
+    nota = tk.Label(
+        contenido,
+        text="",
         bg=FONDO,
         fg="#92400E",
         font=("Segoe UI", 10),
+        justify="left",
         wraplength=750
-    ).pack(anchor="w", padx=30, pady=(0, 15))
+    )
+    nota.pack(side="bottom", anchor="w", padx=30, pady=(0, 15))
+
+    tabla = crear_tabla(
+        ("Periodo", "Materia", "Creditos", "Dificultad", "Plan original"),
+        []
+    )
+    tabla.column("Materia", width=280)
+
+    def calcular(avisar=False):
+        try:
+            limite = int(caja_creditos.get())
+        except ValueError:
+            limite = 0
+        if limite < 1 or limite > 60:
+            messagebox.showerror(
+                "Dato invalido",
+                "El limite de creditos debe ser un entero entre 1 y 60."
+            )
+            return
+
+        # Actualizamos el historial compartido con las casillas marcadas.
+        materias_aprobadas.clear()
+        for nombre_materia, variable in selecciones.items():
+            if variable.get():
+                materias_aprobadas.append(nombre_materia)
+
+        if avisar:
+            avisar_historial_incoherente()
+
+        for fila in tabla.get_children():
+            tabla.delete(fila)
+        nota.config(text="")
+
+        aprobadas = construir_aprobadas()
+
+        if sum(aprobadas) == len(materias):
+            resumen.config(text="Ya aprobaste todas las materias de la malla.")
+            return
+
+        # Candidatos rapidos: la heuristica voraz con sus dos criterios.
+        candidatos = []
+        for nombre, criterio in (
+            ("Voraz (materias que mas desbloquean)", 0),
+            ("Voraz (solo por creditos)", 1),
+        ):
+            semestres, asignacion = plan_voraz_c(criterio, limite)
+            if semestres < 0:
+                resumen.config(text="No se pudo calcular el plan.")
+                messagebox.showerror(
+                    "Error",
+                    "No se pudo calcular el plan: la malla tiene un ciclo "
+                    "de prerrequisitos."
+                )
+                return
+            candidatos.append(
+                (nombre, semestres, asignacion,
+                 "Heuristica: no garantiza el minimo de semestres.")
+            )
+
+        total_aprobadas = sum(aprobadas)
+        pendientes = len(materias) - total_aprobadas
+        conteo = f"Aprobadas: {total_aprobadas} | Pendientes: {pendientes}"
+        resumen.config(
+            text=f"{conteo} | Calculando el plan optimo (backtracking)..."
+        )
+        boton.config(state="disabled")
+
+        # El backtracking busca el minimo exacto; corre en otro hilo para
+        # que la ventana siga respondiendo.
+        respuesta = {}
+
+        def trabajo():
+            try:
+                respuesta["bt"] = plan_backtracking_c(limite, aprobadas)
+            except Exception:
+                respuesta["bt"] = {"codigo": -1}
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+        def mostrar_resultado():
+            try:
+                if not tabla.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+
+            if "bt" not in respuesta:
+                ventana.after(150, mostrar_resultado)
+                return
+
+            boton.config(state="normal")
+            resultado = respuesta["bt"]
+            opciones = list(candidatos)
+            aviso_bt = ""
+
+            if resultado["codigo"] == 0:
+                if resultado["optimo"]:
+                    texto_bt = "Exacto: minimo de semestres demostrado."
+                else:
+                    texto_bt = (
+                        "Mejor plan hallado; el minimo no se demostro "
+                        "(se llego al limite de pasos)."
+                    )
+                # Va primero para que gane los empates contra el voraz.
+                opciones.insert(0, (
+                    "Backtracking (busqueda exhaustiva)",
+                    resultado["semestres"],
+                    resultado["asignacion"],
+                    texto_bt
+                ))
+            elif resultado["codigo"] == 1:
+                aviso_bt = " El backtracking no hallo plan dentro del limite de pasos."
+            elif resultado["codigo"] == -2:
+                aviso_bt = " Hay mas de 64 materias pendientes; no se uso backtracking."
+            else:
+                aviso_bt = " El backtracking fallo (ciclo o memoria)."
+
+            nombre, semestres, asignacion, texto = elegir_plan_optimo(opciones)
+            carga = max(creditos_por_semestre(asignacion).values(), default=0)
+
+            resumen.config(
+                text=(
+                    f"{conteo} | Plan optimo: {semestres} semestres | "
+                    f"Mayor carga: {carga} creditos | Algoritmo: {nombre}"
+                )
+            )
+
+            for fila in filas_plan(asignacion, semestres):
+                tabla.insert("", "end", values=fila)
+
+            nota.config(
+                text=(
+                    f"{texto}{aviso_bt} El semestre 1 es el siguiente que "
+                    "vas a cursar. Se compararon el voraz y el "
+                    "backtracking y se muestra el plan con menos semestres "
+                    f"(maximo {limite} creditos por semestre). Las materias "
+                    "aprobadas no aparecen; las movidas cambiaron de semestre "
+                    "respecto al plan original."
+                )
+            )
+
+        ventana.after(150, mostrar_resultado)
+
+    boton.config(command=lambda: calcular(True))
+
+    # Calculamos el plan con el historial actual al entrar a la pantalla.
+    calcular()
 
 
 # REPORTES
